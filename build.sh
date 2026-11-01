@@ -85,7 +85,7 @@ rm -rf "$PKG/probe" && mkdir -p "$PKG/probe"
 #    a `type=` descriptor at the drive root, so extracting the package itself
 #    onto a drive gives "Invalid package descriptor". The bundle has the same
 #    layout as NEMESIS's own release zips: extract it onto the drive root.
-version=$(grep -m1 '^version=' "$PKG/NEMESIS.data" | cut -d= -f2)
+version=$(grep -m1 '^package-version=' "$PKG/NEMESIS.data" | cut -d= -f2)
 out=$DIST/media.codecs-$version.zip
 usb=$DIST/media.codecs-$version-usb.zip
 rm -f "$out" "$usb"

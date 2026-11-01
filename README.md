@@ -56,8 +56,8 @@ Each release has two zips:
 - **USB:** download `media.codecs-<version>-usb.zip` and extract it onto the root of a FAT32 or exFAT drive, so the drive holds `NEMESIS.data` and `packages/media.codecs.zip`. Keep only one NEMESIS package on the drive. With the head unit fully booted, plug the drive in and confirm the install prompt. If the package is already installed, NEMESIS asks you to uninstall it first.
 - **ADB:** use `media.codecs-<version>.zip`, the package itself. Don't extract this one onto a USB drive: NEMESIS will report "Invalid package descriptor".
   ```sh
-  adb push media.codecs-2.0.2.zip /data/local/tmp/
-  adb shell '/system/xbin/nemesis install --update /data/local/tmp/media.codecs-2.0.2.zip'
+  adb push media.codecs-2.1.zip /data/local/tmp/
+  adb shell '/system/xbin/nemesis install --update /data/local/tmp/media.codecs-2.1.zip'
   ```
 
 No reboot is needed. Restart any video app that was open, since apps read the codec list when they start.
@@ -67,6 +67,8 @@ Pre-install checks refuse anything other than Android 4.4 (API 19) on 32-bit ARM
 ## Uninstall
 
 Manager → Packages → Video Codec Fix → Uninstall, or `nemesis uninstall media.codecs`. This restores the stock `media_codecs.xml` and removes the libraries the package added, but only if they're still byte-identical to what it wrote. If something else has changed them since, they're left alone and the stock XML backup is kept in `/data/nemesis/backup/media.codecs/`.
+
+NEMESIS won't uninstall it while a package that needs it (such as SmartTube or Rear Dashcam) is still installed; uninstall those first.
 
 ## Build
 

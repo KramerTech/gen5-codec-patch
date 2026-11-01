@@ -6,7 +6,7 @@
 #   4. make sure nothing that worked before stopped working
 # Any failure undoes everything.
 . ./scripts/common.sh
-while IFS= read -r _l; do case "$_l" in version=*) log "postinstall $ID ${_l#version=}"; break ;; esac; done < NEMESIS.data
+while IFS= read -r _l; do case "$_l" in package-version=*) log "postinstall $ID ${_l#package-version=}"; break ;; esac; done < NEMESIS.data
 
 fail() {
     log "FAIL: $1 - undoing"

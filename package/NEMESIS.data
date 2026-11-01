@@ -1,8 +1,12 @@
 [nemesis]
-version=2.0.2
+version=1.1
 id=media.codecs
 name=Video Codec Fix
-types=application
+type=application
+package-version=2.1
+short-desc=Makes video play in SmartTube, Kodi and other ExoPlayer apps
+os=any
+models=any
 preinstall=scripts/pre.sh
 postinstall=scripts/post.sh
 preuninstall=scripts/preun.sh
