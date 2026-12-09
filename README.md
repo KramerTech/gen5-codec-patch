@@ -62,11 +62,13 @@ Each release has two zips:
 
 No reboot is needed. Restart any video app that was open, since apps read the codec list when they start.
 
-Pre-install checks refuse anything other than Android 4.4 (API 19) on 32-bit ARM. They also refuse if `media_codecs.xml` was modified by something else since a previous install.
+Pre-install checks refuse anything other than Android 4.4 (API 19) on 32-bit ARM. They also refuse if `media_codecs.xml` was modified by something else since a previous install, or if another NEMESIS package replaces it through LivePatch (NEMESIS 1.17).
+
+Works on NEMESIS 1.16 and 1.17 (including 1.17.3, whose LivePatch packages it installs alongside). After a firmware update, which puts back the stock files and removes the added decoders, install the codec fix again: it notices the firmware changed, sets the old backup aside and starts over on the new firmware.
 
 ## Uninstall
 
-Manager → Packages → Video Codec Fix → Uninstall, or `nemesis uninstall media.codecs`. This restores the stock `media_codecs.xml` and removes the libraries the package added, but only if they're still byte-identical to what it wrote. If something else has changed them since, they're left alone and the stock XML backup is kept in `/data/nemesis/backup/media.codecs/`.
+Manager → Packages → Video Codec Fix → Uninstall, or `nemesis uninstall media.codecs`. This restores the stock `media_codecs.xml` and removes the libraries the package added, but only if they're still byte-identical to what it wrote. If something else has changed them since, they're left alone and the stock XML backup is kept in `/data/nemesis/backup/media.codecs/`. If the system partition can't be unlocked, the codec changes stay in place (video keeps working) instead of blocking the uninstall or an update, and the next install of the codec fix puts the stock files back first.
 
 NEMESIS won't uninstall it while a package that needs it (such as SmartTube or Rear Dashcam) is still installed; uninstall those first.
 
@@ -93,7 +95,11 @@ CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds and run
 - a plugin that doesn't know the decoders,
 - a library already shipped by the vendor,
 - busy hardware,
-- the XML being changed by someone else.
+- the XML being changed by someone else,
+- a firmware update after an install (with and without the recorded build, as 2.1 left it),
+- another package's LivePatch copy over the XML,
+- an uninstall that can't unlock `/system`,
+- folders kept read-only by LivePatch overlays (NEMESIS 1.17.1 and 1.17.2).
 
 To regenerate the test clips (needs ffmpeg): `tools/make-clips.sh`.
 

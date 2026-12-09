@@ -86,6 +86,19 @@ rm -rf "$PKG/probe" && mkdir -p "$PKG/probe"
 #    onto a drive gives "Invalid package descriptor". The bundle has the same
 #    layout as NEMESIS's own release zips: extract it onto the drive root.
 version=$(grep -m1 '^package-version=' "$PKG/NEMESIS.data" | cut -d= -f2)
+# The descriptor stays below 1.2 on purpose: the hooks write /system, and NEMESIS 1.17.3 only
+# takes LivePatch's read-only folders down for such pre-LivePatch hooks (09-LivePatch.md 3.7).
+# A 1.2 descriptor would also promise LivePatch's rules, which these hooks don't follow.
+python3 -I - "$PKG/NEMESIS.data" <<'EOF'
+import sys
+kv = dict(l.split("=", 1) for l in open(sys.argv[1]).read().splitlines() if "=" in l)
+v = tuple(int(x) for x in kv["version"].split("."))
+if v >= (1, 2):
+    sys.exit("NEMESIS.data: version must stay below 1.2 while the hooks write /system")
+for k in ("short-desc", "changelog"):
+    if len(kv.get(k, "")) > 64:
+        sys.exit(f"NEMESIS.data: {k} is over 64 characters")
+EOF
 out=$DIST/media.codecs-$version.zip
 usb=$DIST/media.codecs-$version-usb.zip
 rm -f "$out" "$usb"

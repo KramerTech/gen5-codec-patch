@@ -37,20 +37,99 @@ md5_of() {
 
 line_count() { _n=$(grep -c '' "$1" 2>/dev/null); print -r -- "${_n:-0}"; }
 
+# The firmware build, recorded at install: a different one later means a
+# firmware update replaced /system, and the backup is from the old firmware.
+build_id() { print -r -- "$(getprop ro.build.fingerprint)|$(getprop ro.build.display.id)"; }
+
+# NEMESIS 1.17's LivePatch can mount a patched copy over a /system file (a
+# mount on the file itself, listed in /proc/mounts). That file then isn't the
+# one this package backed up or wrote, and writing it would change the other
+# package's copy.
+lp_mounted() { grep -q -F " $1 " /proc/mounts; }
+
 # Remount /system rw, remembering whether it was ro so system_restore_mount
 # can put it back the way it was.
+#
+# NEMESIS 1.17 shows a /system folder that a LivePatch package added a file to
+# as a read-only overlay. For hooks of a descriptor below 1.2, like this one,
+# NEMESIS 1.17.3 takes those overlays down on a plain remount rw and rebuilds
+# them when the hook ends. 1.17.1 and 1.17.2 only do it for
+# `remount rw --bypass-livepatch` (which 1.16 doesn't know), so that's the
+# fallback when a folder is still read-only; any `remount ro` puts them back.
 SYSTEM_WAS_RO=
+LP_BYPASSED=
+system_writable() {
+    for _d in "$LIBDIR" "${XML%/*}"; do
+        ( : > "$_d/.media_codecs_wtest" ) 2>/dev/null || return 1
+        rm -f "$_d/.media_codecs_wtest"
+    done
+}
 system_rw() {
     grep -q ' /system ext4 ro[ ,]' /proc/mounts && SYSTEM_WAS_RO=1
     /system/xbin/nemesis remount rw >/dev/null 2>&1 || { log "FAIL: cannot remount /system rw"; return 1; }
-    ( : > "$LIBDIR/.media_codecs_wtest" ) 2>/dev/null || { log "FAIL: /system/lib is not writable after remount"; return 1; }
-    rm -f "$LIBDIR/.media_codecs_wtest"
+    system_writable && return 0
+    if /system/xbin/nemesis remount rw --bypass-livepatch >/dev/null 2>&1; then
+        LP_BYPASSED=1
+        log "took LivePatch's read-only folders down while writing (remount rw --bypass-livepatch)"
+        system_writable && return 0
+    fi
+    log "FAIL: $LIBDIR or ${XML%/*} is not writable after remount"
+    return 1
 }
 
 system_restore_mount() {
     sync
-    [ -n "$SYSTEM_WAS_RO" ] && /system/xbin/nemesis remount ro >/dev/null 2>&1
+    if [ -n "$SYSTEM_WAS_RO" ] || [ -n "$LP_BYPASSED" ]; then
+        /system/xbin/nemesis remount ro >/dev/null 2>&1
+    fi
     true
+}
+
+# A firmware update replaces /system: the stock XML changes and the libraries
+# this package added are gone, while the backup in $STATE stays. That backup
+# then describes a firmware that's no longer there, and the checks would take
+# the new stock XML for a change made by something else: install refused, with
+# the old version already uninstalled by the update. So before any check,
+# retire a backup when the firmware changed since it was made. 2.1 and older
+# didn't record the build; for them, the firmware named in the log's last
+# "preinstall ok" line is, or else every library it added being gone (the
+# firmware doesn't ship them, which is why this package adds them).
+retire_stale_backup() {
+    [ -f "$ORIG" ] || return 0
+    _cur=$(md5_of "$XML")
+    [ "$_cur" = "$(md5_of "$ORIG")" ] && return 0
+    [ -f "$STATE/patched.md5" ] && [ "$_cur" = "$(cat "$STATE/patched.md5")" ] && return 0
+    lp_mounted "$XML" && return 0
+    _why=
+    if [ -f "$STATE/build.id" ]; then
+        [ "$(cat "$STATE/build.id")" != "$(build_id)" ] && _why="the firmware changed since install ($(cat "$STATE/build.id") -> $(build_id))"
+    else
+        # Every preinstall logs "preinstall ok: <product> <display id>"; the
+        # last one is the install the backup came from.
+        _then=
+        while IFS= read -r _l; do
+            case "$_l" in *" preinstall ok: "*) _then=${_l#* preinstall ok: } ;; esac
+        done < "$LOG"
+        _now="$(getprop ro.build.product) $(getprop ro.build.display.id)"
+        if [ -n "$_then" ] && [ "$_then" != "$_now" ]; then
+            _why="the firmware changed since install ($_then -> $_now)"
+        else
+            _any=
+            _gone=1
+            for _l in $(cat "$STATE/installed_libs" 2>/dev/null); do
+                _any=1
+                [ -e "$LIBDIR/$_l" ] && _gone=
+            done
+            [ -n "$_any" ] && [ -n "$_gone" ] && _why="every decoder library it added is gone, so a firmware update replaced /system"
+        fi
+    fi
+    [ -n "$_why" ] || return 0
+    _old=$STATE/stale-$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$_old" || return 0
+    for _f in "$ORIG" "$STATE/installed_libs" "$STATE/patched.md5" "$STATE/build.id"; do
+        [ -f "$_f" ] && mv "$_f" "$_old/"
+    done
+    log "retired the backup made before a firmware update ($_why); kept in $_old"
 }
 
 # Probe (tools/probe/CodecProbe.java)
@@ -237,6 +316,10 @@ summary() {
 # something else changed since.
 undo() {
     _keep_state=
+    if lp_mounted "$XML"; then
+        log "WARN: another NEMESIS package replaces media_codecs.xml through LivePatch - leaving it and the decoders; stock copy kept at $ORIG"
+        return 1
+    fi
     if [ -f "$ORIG" ]; then
         _cur=$(md5_of "$XML")
         if [ "$_cur" = "$(md5_of "$ORIG")" ]; then
@@ -258,7 +341,7 @@ undo() {
         done
     fi
     if [ -z "$_keep_state" ]; then
-        rm -f "$ORIG" "$STATE/installed_libs" "$STATE/patched.md5" "$STATE"/*.txt
+        rm -f "$ORIG" "$STATE/installed_libs" "$STATE/patched.md5" "$STATE/build.id" "$STATE"/*.txt
         rm -rf "$STATE/dalvik"
         rmdir "$STATE" 2>/dev/null
     fi

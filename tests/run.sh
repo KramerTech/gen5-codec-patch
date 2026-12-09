@@ -40,8 +40,15 @@ setup() {
     done
     echo "/dev/block/platform/bdm/by-name/system /system ext4 ro,nodev,relatime 0 0" > "$root/proc/mounts"
 
+    # NO_REMOUNT=1: remounting fails. --bypass-livepatch (NEMESIS 1.17.1+) makes folders that
+    # stand for LivePatch's read-only overlays (chmod 555 in a test) writable again.
     cat > "$root/system/xbin/nemesis" <<EOF
 #!/bin/sh
+echo "\$*" >> "$root/nemesis.log"
+[ "\$1" = remount ] && [ -n "\$NO_REMOUNT" ] && exit 1
+case "\$1 \$2 \${3:-}" in
+    "remount rw --bypass-livepatch") chmod 755 "$root/system/lib" "$root/system/etc" ;;
+esac
 case "\$1 \$2" in
     "remount rw") python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p,"w").write(s.replace(" ext4 ro,"," ext4 rw,"))' "$root/proc/mounts" ;;
     "remount ro") python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p,"w").write(s.replace(" ext4 rw,"," ext4 ro,"))' "$root/proc/mounts" ;;
@@ -50,7 +57,7 @@ exit 0
 EOF
     cat > "$root/bin/getprop" <<'EOF'
 #!/bin/sh
-case "$1" in ro.build.version.sdk) echo 19 ;; ro.product.cpu.abi) echo armeabi-v7a ;; *) echo test ;; esac
+case "$1" in ro.build.version.sdk) echo 19 ;; ro.product.cpu.abi) echo armeabi-v7a ;; ro.build.fingerprint) echo "${FAKE_BUILD:-test}" ;; ro.build.display.id) echo "${FAKE_DISPLAY:-test}" ;; *) echo test ;; esac
 EOF
     cat > "$root/bin/am" <<EOF
 #!/bin/sh
@@ -194,6 +201,89 @@ hook "$R" preun
 check "uninstall leaves the foreign change alone" has_line "$R/system/etc/media_codecs.xml" "someone else"
 check "stock copy kept" [ -f "$R/data/nemesis/backup/media.codecs/media_codecs.xml.orig" ]
 check "reinstall refused until resolved" hook_fails "$R" pre
+
+B=data/nemesis/backup/media.codecs
+has_stale() { ls -d "$1/$B"/stale-*/media_codecs.xml.orig >/dev/null 2>&1; }
+# firmware_update <root>: what a firmware update does: new stock XML, the added decoders gone.
+firmware_update() {
+    python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p,"w").write(s.replace("<Decoders>", "<Decoders>\n        <!-- newer firmware -->", 1))' "$1/system/etc/media_codecs.xml"
+    rm -f "$1"/system/lib/libstagefright_soft_{h264dec,mpeg4dec,vpxdec}.so
+}
+
+echo "== s9: firmware update after a 2.1 install (no build recorded)"
+R=$(setup s9 "$STOCK_XML" "$KNOWN")
+hook "$R" pre && hook "$R" post
+rm -f "$R/$B/build.id"
+firmware_update "$R"
+cp "$R/system/etc/media_codecs.xml" "$WORK/s9-new-stock.xml"
+hook "$R" pre; rc=$?
+check "install over it isn't refused" [ $rc = 0 ]
+check "old backup retired" has_stale "$R"
+hook "$R" post; rc=$?
+check "install succeeds on the new firmware" [ $rc = 0 ]
+check "result" result_is "$R" "VP9: software"
+check "build recorded" [ -s "$R/$B/build.id" ]
+hook "$R" preun
+check "uninstall restores the new stock XML" cmp -s "$WORK/s9-new-stock.xml" "$R/system/etc/media_codecs.xml"
+
+echo "== s9b: firmware update after a 2.2 install (build recorded)"
+R=$(setup s9b "$STOCK_XML" "$KNOWN")
+(export FAKE_BUILD=V015; hook "$R" pre && hook "$R" post)
+firmware_update "$R"
+cp "$R/system/etc/media_codecs.xml" "$WORK/s9b-new-stock.xml"
+(export FAKE_BUILD=V016; hook "$R" preun); rc=$?
+check "uninstall on the new firmware succeeds" [ $rc = 0 ]
+check "it leaves the new stock XML alone" cmp -s "$WORK/s9b-new-stock.xml" "$R/system/etc/media_codecs.xml"
+(export FAKE_BUILD=V016; hook "$R" pre && hook "$R" post); rc=$?
+check "reinstall on the new firmware succeeds" [ $rc = 0 ]
+check "result" result_is "$R" "VP9: software"
+
+echo "== s9c: firmware update after a 2.1 install that added no libraries (the unit had them)"
+R=$(setup s9c "$STOCK_XML" "$KNOWN")
+for l in h264dec mpeg4dec vpxdec; do echo "vendor $l" > "$R/system/lib/libstagefright_soft_$l.so"; done
+(export FAKE_DISPLAY=V015; hook "$R" pre && hook "$R" post)
+check "no libraries recorded" [ -z "$(libs_of "$R")" ]
+rm -f "$R/$B/build.id"
+echo "<!-- newer firmware -->" >> "$R/system/etc/media_codecs.xml"
+(export FAKE_DISPLAY=V015; hook "$R" pre); rc=$?
+check "same firmware: a foreign change is still refused" [ $rc != 0 ]
+(export FAKE_DISPLAY=V016; hook "$R" pre); rc=$?
+check "new firmware (from the log): install over it isn't refused" [ $rc = 0 ]
+check "old backup retired" has_stale "$R"
+
+echo "== s10: another package replaces media_codecs.xml through LivePatch (NEMESIS 1.17)"
+R=$(setup s10 "$STOCK_XML" "$KNOWN")
+echo "/dev/block/vold/179:1 $R/system/etc/media_codecs.xml ext4 ro,relatime 0 0" >> "$R/proc/mounts"
+check "install refused" hook_fails "$R" pre
+check "the toast names LivePatch" grep -q "through LivePatch" "$R/am.log"
+check "XML untouched" cmp -s "$STOCK_XML" "$R/system/etc/media_codecs.xml"
+
+echo "== s11: uninstall can't unlock /system"
+R=$(setup s11 "$STOCK_XML" "$KNOWN")
+hook "$R" pre && hook "$R" post
+(export NO_REMOUNT=1; hook "$R" preun); rc=$?
+check "uninstall still succeeds (doesn't block update or uninstall)" [ $rc = 0 ]
+check "stock copy kept" [ -f "$R/$B/media_codecs.xml.orig" ]
+check "decoders still in place for the patched XML" [ -e "$R/system/lib/libstagefright_soft_vpxdec.so" ]
+hook "$R" pre; rc=$?
+check "reinstall over the leftover isn't refused" [ $rc = 0 ]
+hook "$R" post; rc=$?
+check "reinstall succeeds" [ $rc = 0 ]
+check "leftover cleanup logged" grep -q "earlier uninstall left" "$R/hooks.log"
+check "result" result_is "$R" "VP9: software"
+check "all three decoders recorded as ours" [ "$(libs_of "$R")" = "libstagefright_soft_h264dec.so libstagefright_soft_mpeg4dec.so libstagefright_soft_vpxdec.so " ]
+hook "$R" preun
+check "uninstall then restores stock byte for byte" cmp -s "$STOCK_XML" "$R/system/etc/media_codecs.xml"
+
+echo "== s12: a LivePatch overlay keeps /system/lib read-only after remount rw (NEMESIS 1.17.1/1.17.2)"
+R=$(setup s12 "$STOCK_XML" "$KNOWN")
+hook "$R" pre
+chmod 555 "$R/system/lib"
+hook "$R" post; rc=$?
+check "install succeeds" [ $rc = 0 ]
+check "--bypass-livepatch used" grep -q -x "remount rw --bypass-livepatch" "$R/nemesis.log"
+check "remount ro afterwards (puts the overlays back)" [ "$(grep -v '^remount rw' "$R/nemesis.log" | tail -1)" = "remount ro" ]
+check "result" result_is "$R" "VP9: software"
 
 echo
 if [ $failures = 0 ]; then echo "all tests passed"; else echo "$failures test(s) failed (logs: keep \$WORK by commenting out the trap)"; exit 1; fi

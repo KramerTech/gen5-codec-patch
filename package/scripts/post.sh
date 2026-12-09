@@ -19,7 +19,14 @@ fail() {
 system_rw || { toast "Video codec fix failed: could not unlock the system partition. Reboot the head unit and try again."; exit 1; }
 mkdir -p "$STATE" || fail "cannot create $STATE"
 
+# An earlier uninstall that couldn't restore left this package's own changes in place.
+if [ -f "$ORIG" ] && [ -f "$STATE/patched.md5" ] && [ "$(md5_of "$XML")" = "$(cat "$STATE/patched.md5")" ]; then
+    log "an earlier uninstall left this package's changes in place - putting the stock files back first"
+    undo || fail "cannot put back what an earlier install changed"
+    mkdir -p "$STATE" || fail "cannot create $STATE"
+fi
 [ -f "$ORIG" ] || cat "$XML" > "$ORIG" || fail "cannot back up $XML"
+build_id > "$STATE/build.id"
 [ "$(md5_of "$ORIG")" = "$(md5_of "$XML")" ] || fail "backup of $XML doesn't match"
 log "stock media_codecs.xml md5 $(md5_of "$ORIG")"
 : > "$STATE/installed_libs"
